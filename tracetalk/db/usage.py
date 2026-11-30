@@ -73,14 +73,16 @@ def evidence(group, text, limit=6):
     """
     own = compact(text)
     lines = [u for u in group["lines"] if compact(u["text"]) != own]
-    lines.sort(key=lambda u: (not u["row"].startswith("live-"),
+    lines.sort(key=lambda u: (u.get("retrieval_rank", float("inf")), not u["row"].startswith("live-"),
                               hashlib.sha256(("usage:" + u["text"]).encode("utf-8")).hexdigest()))
     return [{"id": f"U{i+1}", **u} for i, u in enumerate(lines[:limit])]
 
 
 def for_model(lines):
     """What the model reads: number, sentence, the message it answered, and where it came from."""
-    return [{"id": u["id"], "text": u["text"], "context": u["context"], "source": u["source"]} for u in lines]
+    return [{"id": u["id"], "text": u["text"], "context": u["context"], "source": u["source"],
+             **{k:u[k] for k in ("source_type", "source_url", "license", "note", "example_id") if k in u}}
+            for u in lines]
 
 
 class LiveStore:

@@ -47,12 +47,37 @@ function updateResultNotice() {
 $("text").addEventListener("input",updateResultNotice);
 // 새 분석을 시작할 때 이전 결과와 진행 기록을 비우고 대기 화면을 표시한다.
 function resetPresentation() {
-  for (const id of ["card-input","input-view","card-detect","detect","card-search","card-mad","card-easy","search","evidence-items","expression-tokens","events"])
+  for (const id of ["card-input","input-view","card-detect","detect","card-search","card-mad","card-easy","search","evidence-items","expression-tokens","events","retrieval-results"])
     $(id).replaceChildren();
   for (const id of ["result","card-result","download","found-expressions","analysis-stages","result-notice"]) $(id).hidden=true;
   $("empty-result").hidden=false; $("evidence-empty").hidden=false; $("review-empty").hidden=false;
   fill("empty-result",[el("h2","해석 중"),el("p","결과가 준비되면 여기에 표시됩니다.")]);
   selectTab("meaning");
+  $("retrieval-results").hidden=true;
+}
+
+function showRetrieval(value) {
+  if (!value) return;
+  const nodes=[el("h2","로컬 Retriever 검색 결과")];
+  nodes.push(el("p",(value.backend === "local_bm25" ? "BM25" : "BM25 + 384차원 SBERT")+" · "+value.elapsed_seconds+"초 · "+value.detected_terms.length+"개 표현"));
+  if (value.fallback) nodes.push(el("p","로컬 검색 결과가 없어 TraceTalk 내부 사전·모델로 이어갑니다. 미등록 표현이 신조어가 아니라는 뜻은 아닙니다.","note"));
+  for (const entry of value.server_supplements || []) nodes.push(el("p","서버 사전 보완: "+entry.expression+" · 정의 "+entry.added_senses+"건 · "+entry.sources.join(" / "),"note"));
+  for (const term of value.detected_terms) {
+    const box=el("div",undefined,"card");
+    box.appendChild(el("h3",term.surface_form+" → "+term.canonical_form));
+    if (!term.retrieved_examples?.length) box.appendChild(el("p","등록된 관련 용례 없음","note"));
+    for (const example of term.retrieved_examples || []) {
+      const quote=el("blockquote",example.text);
+      if (example.context) quote.appendChild(el("p","문맥: "+example.context,"note"));
+      quote.appendChild(el("cite",[example.source_dataset,example.source_type,example.license,example.source_url].filter(Boolean).join(" · ")));
+      if (example.source_type === "llm_generated_human_reviewed") quote.appendChild(el("p","LLM 생성 후 사람 검수 · 실제 SNS 관측 아님","note"));
+      quote.appendChild(el("p","검색 순위 점수: "+example.retrieval_score+" (의미 신뢰도 아님)","note"));
+      box.appendChild(quote);
+    }
+    nodes.push(box);
+  }
+  for (const warning of value.warnings || []) nodes.push(el("p",warning,"note"));
+  fill("retrieval-results",nodes); $("retrieval-results").hidden=false; $("evidence-empty").hidden=true;
 }
 // 탐지한 표현을 작은 표시 요소로 나열하고, 없으면 빈 상태를 안내한다.
 function showExpressions(expressions) {
@@ -100,18 +125,27 @@ function findAll(text, needle) {
 }
 // 서버의 진행 이벤트를 읽어 분석 단계, 모델 응답, 오류를 검토 기록에 추가한다.
 function showEvent(event) {
+  if (event.type === "judge_rate_wait") $("status").textContent="Groq 호출 한도 · 약 "+Math.ceil(event.seconds)+"초 후 같은 단계 재시도";
+  if (event.type === "retrieval_started") $("status").textContent="로컬 DB에서 표현과 용례 검색 중";
+  if (event.type === "retrieval_finished") { showRetrieval(event.retrieval); $("status").textContent="검색 완료 · 문맥 판단 중 (근거 탭에서 검색 결과 확인)"; }
   $("review-empty").hidden=true;
+  if (event.type === "routing_decided") {
+    const message=event.expression+" · "+(ROUTING_REASON[event.reason] || DECIDED[event.selected] || "검토 경로 선택");
+    $("status").textContent=message;
+    $("events").appendChild(el("div",message,"event"));
+    return;
+  }
   if (event.type === "call_started") {
     const names={probe:"표현과 사전 후보 확인 중",propose:"의미 가설 생성 중",review:"가설의 모순 검토 중",self_review:"해석 재검토 중",final:"결과 정리 중",
       detect:"신조어·유행어 찾는 중",single:"표현의 뜻 정하는 중",judge:"후보 판정 중",sentence:"쉬운 말로 다시 쓰는 중",
-      easy:"쉬운 표현 다시 고르는 중",choose:"보기 가운데 고르는 중",read:"표현을 가리고 문맥 읽는 중",pick:"신조어 부분 고르는 중",post:"근거 글 읽는 중"};
+      judge_meaning_retry:"원문 유지 판단을 근거와 다시 대조하는 중",judge_meaning:"외부 Judge가 근거로 뜻을 고르는 중",judge_rewrite:"선택한 뜻으로 문장을 다시 쓰는 중",judge_review:"재작성 문장의 의미와 말투를 검토하는 중",final_judge:"외부 Judge가 근거와 후보를 검토하는 중",easy:"쉬운 표현 다시 고르는 중",rewrite_check:"의역의 의미와 말투 검토 중",choose:"보기 가운데 고르는 중",read:"표현을 가리고 문맥 읽는 중",pick:"신조어 부분 고르는 중",post:"근거 글 읽는 중"};
     $("status").textContent=names[event.stage] || "분석 중";
   }
   if (event.type !== "call_finished") return;
   const call=event.call, item=el("div",undefined,"event");
   const lines=[call.id+" · "+({probe:"예/아니오 탐침",propose:"가설 생성",review:"비판과 수정",self_review:"자기 검토",final:"최종 판정",
     detect:"표현 탐지",single:"뜻 정하기 (한 번)",judge:"후보 판정",sentence:"문장 해석",easy:"쉬운 표현 다시 쓰기",
-    choose:"보기 판정",read:"표현을 가린 문맥 읽기",pick:"신조어 부분 하나 고르기",post:"근거 글 읽기"}[call.stage] || call.stage)];
+    judge_meaning_retry:"Groq 원문 유지 판단 재검토",judge_meaning:"Groq 근거 기반 뜻 선택",judge_rewrite:"Groq 문장 재작성",judge_review:"Groq 문장 의미·말투 검토",final_judge:"Groq 최종 문장 검토·재작성",rewrite_check:"의역 의미·말투 검토",choose:"보기 판정",read:"표현을 가린 문맥 읽기",pick:"신조어 부분 하나 고르기",post:"근거 글 읽기"}[call.stage] || call.stage)];
   const value=call.analysis;
   if (call.stage === "choose") {
     lines.push(call.probs ? "보기 확률: "+Object.entries(call.probs).map(([k,v])=>k+"번 "+v.toFixed(2)).join(" / ") : (call.error || "확률을 읽지 못함"));
@@ -122,6 +156,14 @@ function showEvent(event) {
       : call.role === "usage" ? "'"+asked.expression+"'이(가) 수집된 용례와 같은 뜻으로 쓰였는가" : "신조어·밈이 들어 있는가";
     lines.push(target+" → "+(typeof call.p_yes === "number" ? "예일 확률 "+call.p_yes.toFixed(2) : (call.error || "확률을 읽지 못함")));
   } else if (value) {
+    if (call.stage === "rewrite_check" || call.stage === "final_judge" || call.stage === "judge_review") {
+      lines.push("의미 보존: "+(value.meaning_preserved ? "확인" : "확인 못함")+" · 말투 유지: "+(value.tone_preserved ? "확인" : "확인 못함"));
+      if (typeof value.sentence_well_formed === "boolean") lines.push("문장 결합: "+(value.sentence_well_formed ? "오류 미탐지" : "문법 결합 오류 발견"));
+      lines.push(...(value.unsupported_additions || []),...(value.problems || []));
+    }
+    if (value.style_notes?.length) lines.push("표현 다듬기 참고 (통과 여부에 영향 없음): "+value.style_notes.join(" / "));
+    if (value.decisions?.length) lines.push("뜻 선택: "+value.decisions.map(d=>d.target_id+" → "+(d.decision === "rewrite" ? d.meaning : "원문 유지")+" ("+d.reason+")").join(" / "));
+    if (value.corrections?.length) lines.push("Judge 수정: "+value.corrections.map(c=>c.expression+" → "+c.meaning+" ("+c.reason+")").join(" / "));
     if (value.decomposition) lines.push("표현 해체: "+value.decomposition);
     if (value.meaning || value.revised_meaning || value.interpretation) lines.push(value.meaning || value.revised_meaning || value.interpretation);
     if (value.replacements?.length) lines.push("쉬운 말: "+value.replacements.map(r=>r.expression+" → "+r.easy).join(" / "));
@@ -197,21 +239,24 @@ function turnLine(t) {
   if (t.act === "accept") return who+": 받아들임"+(t.by === "rule" ? " (글이 적어 둔 풀이를 규칙으로 확인)" : " (받침 "+pct(t.p)+")")
     +(t.quote && t.by !== "rule" ? " — 근거 문장 “"+t.quote+"”" : "");
   if (t.act === "object") return who+(t.agent === "E" ? " 반박: 근거 글에서 그 뜻을 말하는 문장을 찾지 못함 (받침 "+pct(t.p)+")" : " 반박: 글자 그대로 쓴 문장일 수 있다 (글자 그대로 쪽 "+pct(t.p)+")");
-  if (t.act === "hedge") return who+": "+(t.why || "받치는 문장을 찾지 못함");
+  if (t.act === "hedge") return who+": "+(t.why || "받치는 문장을 찾지 못함")+" → 이 뜻은 확인 필요로만 보임";
   if (t.act === "defend") return who+" 방어: 댓글의 단서 “"+t.cue+"”";
   if (t.act === "concede") return who+" 인정: 그 뜻으로 쓴 단서가 없다"+(t.why ? " ("+t.why+")" : "");
   if (t.act === "recheck") return who+" 다시 물음: 단서를 보고 나서 글자 그대로 쪽 "+pct(t.p);
   return who+": "+t.act;
 }
-const DECIDED={single:"한 번에 판단", mad:"후보 비교 토론 (MAD)", guess:"추정", witness:"MAD: 근거별 가설 비교", read:"문맥 읽기"};
+const DECIDED={single:"한 번에 판단", mad:"후보 비교 토론 (MAD)", abstain:"근거 부족으로 유보", guess:"추정", witness:"MAD: 근거별 가설 비교", read:"문맥 읽기",groq_judge:"Groq Judge 최종 검토"};
+const ROUTING_REASON={unique_fit_and_grounded_single:"문맥 단서와 근거가 있는 단일 해석", competing_or_unclear_sense_probes:"뜻 후보가 충돌하거나 문맥 적합성이 불분명해 MAD로 검토", single_needs_review:"단일 해석의 판단이나 근거가 불충분해 MAD로 재검토", usage_only:"정의가 없어 용례를 MAD로 비교", no_definition_or_usage:"정의와 용례가 없어 뜻을 유보"};
 // 카드의 mad_reason 값을 MAD 토론을 실행한 이유로 풀어 쓴다.
-const MAD_REASON={candidates:"MAD: DB 후보 비교", unreviewed:"MAD: 검수 전 DB 뜻을 검증", unknown:"MAD: DB에 없는 말 판정", usages:"MAD: 쌓인 문장으로 뜻 추정"};
+const MAD_REASON={candidates:"MAD: DB 후보 비교", unreviewed:"MAD: 검수 전 DB 뜻을 검증", unknown:"MAD: DB에 없는 말 판정", usages:"MAD: 쌓인 문장으로 뜻 추정", competing_or_unclear_sense_probes:"MAD: 뜻 후보 충돌·문맥 판단 불확실", single_needs_review:"MAD: 단일 해석의 근거 재검토", usage_only:"MAD: 정의 없이 용례 비교"};
 // 선택 코드를 읽기 쉬운 이름으로 바꾸고, 검수 전인 사전 후보에는 상태를 덧붙인다.
 const CHOICE=(c,item)=>c === "N" ? "새 뜻" : c === "L" ? "표준어 그대로" : c === "R1" ? "글에서 읽은 뜻" : c+((item.candidates || []).find(x=>x.id === c)?.review === "검수 전" ? " (검수 전)" : "");
 // 양측의 주장·반론·수정과 최종 판정을 접이식 영역으로 만든다. 토론이 없으면 null을 반환한다.
 function debateBox(item) {
+  const earlier=Boolean(item.final_judge && item.detail?.before_final_judge);
+  if (item.final_judge && item.detail?.before_final_judge) item={...item.detail.before_final_judge,detail:item.detail};
   const d=item.detail?.debate; if (!d?.length) return null;
-  const box=el("details"); box.appendChild(el("summary","MAD 토론 보기 · 두 쪽 주장 → 서로 반론 → 판정"));
+  const box=el("details"); box.appendChild(el("summary",(earlier ? "수정 전 " : "")+"MAD 토론 보기 · 두 쪽 주장 → 서로 반론 → 판정"));
   for (const side of d) {
     box.appendChild(el("h3",side.side+" · "+CHOICE(side.choice,item)));
     box.appendChild(el("p","주장: "+side.meaning));
@@ -248,11 +293,27 @@ function searchLine(item) {
   const c=item.candidates || [], posts=item.posts || [];
   return item.expression+" · "+[c.length ? "DB 뜻 "+c.length+"개"+(c.some(x=>x.review === "검수 전") ? " (검수 전 포함)" : "") : "DB에 없음",
     posts.length ? "근거 글 "+posts.length+"개 ("+posts.map(p=>host(p.url)+(p.date ? " "+p.date : "")).join(", ")+")" : "근거 글 없음",
-    item.related_usage ? "관련 용례: "+item.related_usage.text : "등록된 용례 없음"].join(" · ");
+    item.related_usage ? "관련 용례: "+item.related_usage.text : item.final_judge?.status === "accepted" ? "최종 뜻은 선택한 정의를 근거로 판단" : "등록된 용례 없음"].join(" · ");
 }
 // 표현별 검토 과정에 에이전트의 근거, 토론 기록, 최종 결정과 확인 필요 상태를 표시한다.
 function madView(item) {
   const d=item.detail || {};
+  if (item.final_judge && d.before_final_judge) {
+    const box=el("div",undefined,"mad"), history=el("details");
+    const wasMad=["mad","witness"].includes(d.before_final_judge.decided_by) || Boolean(d.debate?.length);
+    box.appendChild(el("p",item.expression+" · 최종 Judge 검토: "+(item.meaning || item.uncertainty),"note"));
+    history.appendChild(el("summary",wasMad ? "수정 전 MAD 초안과 토론" : "수정 전 해석과 검토"));
+    if (d.before_final_judge.meaning) history.appendChild(el("p",(wasMad ? "수정 전 MAD 해석: " : "수정 전 해석: ")+d.before_final_judge.meaning));
+    history.appendChild(madView({...d.before_final_judge,detail:d}));
+    box.appendChild(history); return box;
+  }
+  if (d.debate?.length) {
+    const box=el("div",undefined,"mad");
+    box.appendChild(el("p",item.expression+" · 제안 2회 → 상호 검토 2회 → 최종 판정 (같은 모델)","eyebrow"));
+    const debate=debateBox(item); debate.open=true; box.appendChild(debate);
+    if (item.evidence_status === "missing") box.appendChild(el("p","아래 주장은 검증되지 않은 모델 가설입니다. 토론이 실행됐어도 근거가 생기는 것은 아닙니다. 뜻은 확인 보류합니다.","note"));
+    return box;
+  }
   if (item.basis === "mention" || item.basis === "context") {  // 낱말 뜻의 근거가 없어도 문맥 읽기 기록은 표시한다.
     const box=el("div",undefined,"mad");
     box.appendChild(el("p",item.expression+" · 에이전트끼리 근거를 따져 물었습니다 (같은 4B 모델)","eyebrow"));
@@ -260,7 +321,7 @@ function madView(item) {
     box.appendChild(el("p","최종 결정: "+(item.basis === "context" ? "낱말 뜻은 근거 없음 · 문맥으로 짐작한 해석: "+item.meaning : "뜻 모름 · 근거 글에 언급만 있음")));
     return box;
   }
-  if (!d.scores) return el("p",item.expression+" · "+(item.decided_by === "read" ? "DB와 근거 글에 없는 말이라 판정하지 않았습니다 (뜻 모름)." : item.decided_by === "mad" ? "후보 비교 토론으로 결정했습니다. 근거 탭에서 토론 기록을 확인할 수 있습니다." : "에이전트 비교 없이 결정: "+(DECIDED[item.decided_by] || item.decided_by)),"note");
+  if (!d.scores) return el("p",item.expression+" · "+(d.routing ? ROUTING_REASON[d.routing.reason] || DECIDED[item.decided_by] : item.decided_by === "read" ? "DB와 근거 글에 없는 말이라 판정하지 않았습니다 (뜻 모름)." : item.decided_by === "mad" ? "후보 비교 토론으로 결정했습니다. 근거 탭에서 토론 기록을 확인할 수 있습니다." : "에이전트 비교 없이 결정: "+(DECIDED[item.decided_by] || item.decided_by)),"note");
   // 후보별 판정 확률을 백분율로 바꾸고, 점수가 없으면 대시로 표시한다.
   const share=id=>typeof d.scores[id] === "number" ? Math.round(d.scores[id]*100)+"%" : "-";
   const box=el("div",undefined,"mad");
@@ -280,7 +341,10 @@ function madView(item) {
 }
 // 표현의 쉬운 말과 조건부 해석을 한 줄로 만들고, 근거가 없으면 생성하지 않은 이유를 안내한다.
 function easyLine(item) {
-  if (item.detail?.outcome === "unsupported") return item.expression+" · 뜻을 확인할 수 없어 원문을 유지했습니다.";
+  if (item.final_judge?.status === "accepted") return item.expression+" → "+item.meaning+" (최종 문맥 뜻 · 문장 풀이는 아래 참고)";
+  if (item.final_judge?.status === "kept") return item.expression+" · 뜻을 유보하여 원문 유지";
+  if (item.rewrite_group) return item.rewrite_group.expression+" → "+item.rewrite_group.text+" (묶음 의역)";
+  if (item.contextual_easy) return item.expression+" → "+item.contextual_easy+" (문맥 의역)";
   if (item.decided_by === "read" || item.basis === "mention") return item.expression+" · 뜻을 몰라 쉬운 표현을 만들지 않았습니다.";
   if (item.basis === "context") return item.expression+" · 낱말 뜻의 근거가 없어 쉬운 표현을 만들지 않았습니다.";
   // 뜻 확인이 필요한 항목은 사전의 쉬운 말을 확정하지 않고 조건부로 보여 준다.
@@ -291,20 +355,20 @@ function easyLine(item) {
 function summaryItem(item) {
   const box=el("article",undefined,"term-result"), heading=el("div",undefined,"term-heading");
   heading.appendChild(el("h2",item.headword || item.expression));
-  const label=item.status === "failed" ? "해석 실패" : item.basis === "mention" || item.decided_by === "read" ? "뜻 모름"
-    : item.detail?.outcome === "unsupported" ? "해석 유보" : item.basis === "context" ? "문맥 추정 · 확인 필요" : item.check_needed ? "뜻 확인 필요"
+  const label=item.status === "failed" ? "해석 실패" : item.final_judge?.status === "accepted" ? "최종 해석 · Judge 검토" : item.final_judge?.status === "kept" ? "원문 유지 · 뜻 유보" : item.evidence_status === "missing" ? "뜻 확인 불가 · 근거 없음" : item.basis === "mention" || item.decided_by === "read" ? "뜻 모름"
+    : item.basis === "context" ? "문맥 추정 · 확인 필요" : item.check_needed ? "뜻 확인 필요"
     : item.status === "uncertain" ? "해석 유보" : item.estimate || item.basis === "model" ? "추정한 뜻" : "해석 제안";
   heading.appendChild(el("span",label,"result-badge")); box.appendChild(heading);
   if (item.status === "failed") { box.appendChild(el("p",item.error || "이 표현은 해석하지 못했습니다.","warn")); return box; }
   if (item.meaning) box.appendChild(el("p",item.meaning,"definition"));
-  if (item.easy || item.easy_if) {
+  if (item.contextual_easy || item.easy || item.easy_if) {
     const conditional=item.check_needed || !item.easy;
-    box.appendChild(el("p",(conditional ? "이 뜻이 맞다면 · " : "쉬운 표현 · ")+(item.easy || item.easy_if)
+    box.appendChild(el("p",(item.contextual_easy ? "문맥에 맞는 표현 · " : conditional ? "이 뜻이 맞다면 · " : "쉬운 표현 · ")+(item.contextual_easy || item.easy || item.easy_if)
       +((item.easy_source || item.easy_if_source) === "draft" ? " (검수 전)" : ""),"easy-word"));
   }
   if (item.uncertainty) box.appendChild(el("p",item.uncertainty,"note"));
   else if (item.basis === "context" || item.basis === "model") box.appendChild(el("p","낱말 뜻을 뒷받침하는 근거가 없어 확인이 필요합니다.","note"));
-  if (item.related_usage && item.detail?.outcome !== "unsupported") {
+  if (item.related_usage) {
     const usage=el("blockquote",item.related_usage.text,"usage-preview");
     usage.appendChild(el("cite",item.related_usage.source || "관련 용례")); box.appendChild(usage);
   }
@@ -316,24 +380,23 @@ function itemCard(item) {
   box.appendChild(el("h2",item.expression+(item.headword && item.headword !== item.expression ? " ("+item.headword+")" : "")));
   if (item.status === "failed") { box.appendChild(el("p","이 표현은 해석하지 못했습니다: "+item.error)); return box; }
   // 근거가 부족한 뜻은 추정 또는 확인 필요 상태로 표시하여 확정된 뜻과 구분한다.
-  box.appendChild(el("p",(item.basis === "mention" ? "뜻 모름" : item.basis === "context" ? "문맥으로 해석 · 확인 필요" : item.check_needed ? "뜻 확인 필요" : item.decided_by === "read" ? "뜻 모름 · DB와 근거 글에 없는 말" : item.status === "uncertain" ? "해석 유보 · 가능한 뜻" : item.estimate ? "추정한 뜻 (DB 근거 없음)" : "의미 해석 제안")
+  box.appendChild(el("p",(item.final_judge?.status === "accepted" ? "최종 해석 · Judge 검토" : item.basis === "mention" ? "뜻 모름" : item.basis === "context" ? "문맥으로 해석 · 확인 필요" : item.check_needed ? "뜻 확인 필요" : item.decided_by === "read" ? "뜻 모름 · DB와 근거 글에 없는 말" : item.status === "uncertain" ? "해석 유보 · 가능한 뜻" : item.estimate ? "추정한 뜻 (DB 근거 없음)" : "의미 해석 제안")
     +" · "+(BASIS[item.basis] || item.basis)
-    +" · "+(MAD_REASON[item.mad_reason] || DECIDED[item.decided_by] || item.decided_by),"eyebrow"));
+    +" · "+(item.final_judge ? DECIDED.groq_judge : MAD_REASON[item.mad_reason] || DECIDED[item.decided_by] || item.decided_by),"eyebrow"));
   const dl=el("dl");
   // 값이 있는 항목만 제목과 설명의 쌍으로 상세 목록에 추가한다.
   const row=(name,value)=>{ if (!value) return; dl.appendChild(el("dt",name)); dl.appendChild(el("dd",value)); };
   row(item.basis === "context" ? "문맥으로 짐작한 뜻 (근거 없음)" : item.check_needed ? "유력한 뜻 (확인 필요)" : "문맥상 의미",item.meaning);
-  row("원문에서 확인한 단서",item.detail?.context_cue);
   row("문장 상황 (이 말을 가리고 읽음)",item.reading);
-  row("쉬운 표현",item.easy && item.easy+(item.easy_source === "draft" ? " (교사 초안 · 검수 전)" : ""));
+  row("쉬운 표현",item.contextual_easy || (item.easy && item.easy+(item.easy_source === "draft" ? " (교사 초안 · 검수 전)" : "")));
+  if (item.rewrite_group) row("함께 읽은 표현의 의역",item.rewrite_group.expression+" → "+item.rewrite_group.text);
   row("쉬운 표현 (이 뜻이 맞다면)",item.easy_if && item.easy_if+(item.easy_if_source === "draft" ? " (교사 초안 · 검수 전)" : ""));
   const usage=item.related_usage;
-  row("관련 용례",usage ? usage.text+" ("+usage.source+(usage.added_at ? ", "+usage.added_at : "")+")" : "등록된 용례 없음");
+  row("관련 용례",usage ? usage.text+" ("+usage.source+(usage.added_at ? ", "+usage.added_at : "")+")" : item.final_judge?.status === "accepted" ? "최종 뜻은 선택한 정의를 근거로 판단" : "등록된 용례 없음");
   if (item.db_meaning !== item.meaning) row("DB 뜻",item.db_meaning);
   row("DB 출처",item.db_source && item.db_source+(item.db_review ? " ["+item.db_review+"]" : "")+(item.db_added_at ? " · DB에 넣은 때 "+item.db_added_at.slice(0,10) : ""));
   row("유래",item.origin && item.origin+(item.origin_from === "posts" ? " (근거 글)" : "")); row("품사",item.pos);
-  if (item.post_meaning && item.post_meaning !== item.meaning)
-    row(item.detail?.unverified ? "검증되지 않은 글 해석" : "글에서 읽은 뜻",item.post_meaning);
+  if (item.post_meaning && item.post_meaning !== item.meaning) row("글에서 읽은 뜻",item.post_meaning);
   row("근거 문장",item.post_quote && "“"+item.post_quote+"”"+(item.post_how === "stated" ? " (글이 적어 둔 풀이)" : ""));
   for (const post of item.posts || []) row("근거 글",post.text+" ("+post.url+(post.date ? ", "+post.date : "")+")");
   if (item.alternatives?.length) row("다른 해석",item.alternatives.join(" / "));
@@ -345,7 +408,7 @@ function itemCard(item) {
   box.appendChild(dl);
   if (item.detail?.scores) row("판정 확률",Object.entries(item.detail.scores).map(([k,v])=>CHOICE(k,item)+" "+Math.round(v*100)+"%").join(" · "));
   const debate=debateBox(item); if (debate) box.appendChild(debate);
-  const witnesses=witnessBox(item); if (witnesses) box.appendChild(witnesses);
+  const witnesses=witnessBox(item.final_judge && item.detail?.before_final_judge ? {...item.detail.before_final_judge,detail:item.detail} : item); if (witnesses) box.appendChild(witnesses);
   return box;
 }
 // 카드 형식의 분석 결과를 원문 강조, 표현 목록, 해석·근거·검토 과정 영역에 나누어 표시한다.
@@ -367,16 +430,19 @@ function showCard(value) {
       +(d.unknown_to_analyzer?.length ? " · 형태소 분석기가 모르는 낱말: "+d.unknown_to_analyzer.join(", ") : "")
       +(d.ordinary_words?.length ? " · 표준어로 판정해 뺌: "+d.ordinary_words.join(", ") : "")
       +(typeof d.p_has_slang === "number" ? " · 신조어가 들어 있을 확률 "+d.p_has_slang.toFixed(2) : ""),"note")]);
+  const judgeCorrections=card.rewrite_review?.status === "accepted" ? (card.rewrite_review?.corrections || []) : [];
+  const retainedEstimates=(card.kept_estimates || []).filter(e=>!judgeCorrections.some(c=>c.expression === e));
   $("card-sentence").textContent=card.sentence
-    ? card.sentence+(card.sentence_by === "system" ? " (모델이 표현을 바꾸지 못해 시스템이 그 낱말만 쉬운 말로 바꿈)" : "")
+    ? card.sentence+(card.sentence_by === "groq_judge" ? " (Groq Judge가 검토한 의역)" : card.sentence_by === "model_contextual" ? " (문맥과 말투를 살린 의역)" : card.sentence_by === "system" ? " (모델이 표현을 바꾸지 못해 시스템이 그 낱말만 쉬운 말로 바꿈)" : "")
       +(card.items.some(i=>i.estimate && i.status === "proposed" && i.basis !== "model") ? " (용례로 추정한 뜻이 들어간 문장)" : "")
-      +(card.kept_estimates?.length ? " (근거 없는 추정 "+card.kept_estimates.join("·")+"은(는) 원문 그대로)" : "")
+      +(retainedEstimates.length ? " (근거 없는 추정 "+retainedEstimates.join("·")+"은(는) 원문 그대로)" : "")
     : card.sentence_if ? "뜻 확인 필요 · 이 뜻이 맞다면: "+card.sentence_if
     : "문장 해석 없음: "+(card.sentence_problems || []).join(" / ");
   const shown=card.items.filter(i=>i.status !== "failed");
   fill("card-search",shown.length ? shown.map(i=>el("p",searchLine(i))) : [el("p","찾은 표현이 없어 검색하지 않았습니다.","note")]);
   fill("card-mad",shown.length ? shown.map(madView) : [el("p","판정할 표현이 없습니다.","note")]);
-  fill("card-easy",[...shown.map(i=>el("p",easyLine(i))), ...(card.sentence ? [el("p","문장 해석: "+card.sentence,"sentence")] : []),
+  fill("card-easy",[...((card.sentence && card.rewrite_review?.style_notes) || []).map(note=>el("p","표현 다듬기 참고: "+note,"note")),...judgeCorrections.map(c=>el("p","최종 Judge 수정: "+c.expression+" → "+c.meaning+" · "+c.reason,"note")),...[...new Set(shown.map(easyLine))].map(line=>el("p",line)), ...(card.sentence ? [el("p","문장 해석: "+card.sentence,"sentence")] : []),
+    ...((card.rewrite_review?.units || []).filter(u=>u.expressions.length>1).map(u=>el("p","함께 읽은 표현: "+u.span,"note"))),
     ...(card.sentence_if ? [el("p","뜻 확인 필요 · 이 뜻이 맞다면: "+card.sentence_if,"sentence")] : [])]);
   fill("card-items",card.items.map(summaryItem));
   fill("evidence-items",card.items.length ? card.items.map(itemCard) : [el("p","찾은 표현이 없어 별도 근거가 없습니다.","note")]);
@@ -384,6 +450,7 @@ function showCard(value) {
 // 분석 결과를 저장하고 형식에 맞춰 표시한다. 완료되지 않은 결과에는 안내 화면을 보여 준다.
 function showResult(value) {
   result=value; $("download").hidden=!value;
+  if (value?.retrieval) showRetrieval(value.retrieval);
   updateResultNotice();
   if (value?.card && (value.status === "completed" || value.status === "partial")) return showCard(value);
   if (!value?.analysis || value.status !== "completed") {
@@ -429,7 +496,6 @@ async function poll() {
       $("status").textContent=ready ? "미리 계산한 결과 (실시간 분석 아님) · "+ready.made_at+" 계산, 당시 "+ready.seconds_then+"초"
         : state.status === "completed" ? "분석 완료 · "+state.result.elapsed_seconds+"초"
         : state.status === "partial" ? "일부 표현은 해석하지 못했습니다 · "+state.result.elapsed_seconds+"초" : (state.error || "분석이 종료되었습니다.");
-      for (const warning of state.result?.storage_warnings || []) $("status").textContent+=" · "+warning;
       job=null; remember(null); busy(false); showStore();
     }
   } catch (error) {
