@@ -1,16 +1,11 @@
-# 자료 출처와 라이선스
+# 자료 출처와 이용 조건
 
-| 무엇 | 출처 | 라이선스 | 이 저장소에서 |
-|---|---|---|---|
-| KoCulture-Descriptions, KoCulture-Dialogues | huggingface-KREW (Hugging Face) | CC BY-NC-SA 4.0 | 원본 `data/eval/external/koculture/`, 파생: 처음 DB(`data/db/lexicon`, `data/db/usage`), 평가 세트(`data/eval/eval_v1`), 학습 자료. **비상업, 출처 표시, 같은 조건 공유** |
-| 학습 모델 tracetalk-student-v1 | Qwen3.5-4B(Apache 2.0, 대화용 후처리 모델) + KoCulture로 학습 | 학습 자료를 따라 비상업으로 다룸 | 두 조각 `release/` (git에는 크기 때문에 없고 과제 공유용 zip에 있음, `model/README.md`) |
-| 신조어 뉴스레터 글 (트렌드어워드, 파밍레터, 고구마팜, 위픽레터) | 각 뉴스레터 | 각 뉴스레터의 저작물 | 근거 글의 글자 `data/db/live/corpus.jsonl`을 과제 안에서 시연·시험에만 쓴다. 출처 주소 `data/crawl/corpus_urls.txt`, 다시 받기 `mac/fetch_corpus.sh` |
-| KoNeoBench | bcmilab/ko-neobench | 데이터 라이선스 명시 없음 | 평가에만 썼고 이 저장소에 없다(재배포·학습 금지). 결과 숫자만 |
-| Gemini 답 | 사용자가 Gemini에 질문해 받은 답 | — | 비교 기록(`data/eval/compare_v*`, `data/eval/fresh_v5/answers_*.txt`) |
-| bge-m3, Ollama | BAAI, Ollama | 각 배포 조건 | 저장소에 없고 `mac/setup.sh`가 받는다 |
+| 자료 | 출처와 사용 |
+| --- | --- |
+| KoCulture-Descriptions, KoCulture-Dialogues | Hugging Face KREW. CC BY-NC-SA 4.0. 대화는 로컬 검색 용례의 기반이고, 기존 시연 사전·용례와 학습 자료에 KoCulture 파생 자료가 포함됩니다. [KoCulture-Dialogues 데이터 카드](https://huggingface.co/datasets/huggingface-KREW/KoCulture-Dialogues/blob/main/README.md) |
+| KoNeoBench | bcmilab. Task 4의 정의와 뉴스 용례를 로컬 지식 DB에 가져오는 코드를 제공합니다. 원자료와 파생 인덱스는 로컬에서 준비합니다. [원 논문](https://aclanthology.org/2026.findings-emnlp.1802/) · [공식 저장소](https://github.com/bcmilab/ko-neobench) |
+| 팀 수집 유행어 | 팀이 교육용으로 수집한 뜻·용례입니다. 워크북에서 확인 가능한 원출처를 보존하며 실제 관측으로 보고된 용례, 출처가 제시한 예문, 유형이 표시되지 않은 용례를 기록합니다. |
+| `tracetalk-student-v1` | Qwen3.5-4B 기반 KoCulture 파인튜닝 모델. 팀은 학습 자료의 조건에 맞춰 비상업·출처 표시·동일조건변경허락으로 다룹니다. 모델 조각은 팀 공유 파일에서 준비합니다. [모델 안내](model/README.md) |
+| 문장 임베딩 | sentence-transformers의 `paraphrase-multilingual-MiniLM-L12-v2`. Apache 2.0. 준비 명령에서 받습니다. [모델 카드](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2) |
 
-EXAONE 3.5 7.8B(EXAONE AI Model License 1.1-NC, 연구·평가 전용)는 비교 실험에만 썼다. 이 저장소에는 모델도, 받는 스크립트도 없다.
-
-시험 문장 일부와 정답표의 정리, 출처를 가린 채점은 AI(Claude)가 했고 팀 검수 전이다(`docs/RESULTS.md` 채점 방법).
-
-코드의 라이선스는 팀이 정한다(정하기 전까지 저작권은 팀에 있다).
+신조어의 원자료별 권리는 각 출처의 조건을 따릅니다. 검색 데이터와 로그는 로컬에 생성합니다. 코드의 저작권은 팀에 있습니다.

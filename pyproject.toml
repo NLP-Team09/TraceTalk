@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tracetalk"
+version = "1.0.0"
+requires-python = ">=3.11"
+dependencies = ["chromadb", "huggingface-hub", "psutil", "rank-bm25", "sentence-transformers", "torch"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.setuptools.packages.find]
+include = ["retriever*", "tracetalk*"]
+
+[tool.setuptools.package-data]
+"tracetalk.web" = ["static/*.html", "static/*.css", "static/*.js"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

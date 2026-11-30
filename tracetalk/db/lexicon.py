@@ -1,6 +1,6 @@
 """Local lexicon and surface retriever. No network, no embedding model.
 
-Entries come from public data (see data/eval/external/SOURCES.md) and are NOT team-reviewed
+Entries come from public data (see NOTICE.md) and are NOT team-reviewed
 approvals. The retriever proposes candidates; the probe and the model decide.
 """
 import hashlib

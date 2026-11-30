@@ -17,6 +17,27 @@ class ModelError(RuntimeError):
     pass
 
 
+class ModelHTTPError(ModelError):
+    """Sanitized upstream diagnostics, usable for narrowly scoped recovery."""
+    def __init__(self, message, status_code, error_code="", error_type="", param="", retry_after=None, request_too_large=False):
+        super().__init__(message)
+        self.status_code = status_code
+        self.error_code = error_code
+        self.error_type = error_type
+        self.param = param
+        self.retry_after = retry_after
+        self.request_too_large = request_too_large
+
+
+def safe_api_error(value, secret=""):
+    if not isinstance(value, str):
+        return ""
+    if secret:
+        value = value.replace(secret, "[REDACTED]")
+    value = re.sub(r"(?i)(?:bearer\s+|gsk_|sk-)[A-Za-z0-9_.-]+", "[REDACTED]", value)
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", value)[:600]
+
+
 @dataclass(frozen=True)
 class ModelConfig:
     provider: str = "ollama"
@@ -31,6 +52,7 @@ class ModelConfig:
     omit_sampling: bool = False
     completion_parameter: str = "max_tokens"
     reasoning_effort: str = ""
+    response_format: str = "json_schema"
 
 
 class ModelClient:
@@ -40,6 +62,10 @@ class ModelClient:
     def _request(self, path, payload=None, timeout=None):
         body = None if payload is None else json.dumps(payload).encode("utf-8")
         headers = {"Content-Type": "application/json"}
+        if urlparse(self.config.base_url).hostname == "api.groq.com":
+            # Identify our app explicitly. Groq's edge rejects Python-urllib's
+            # default User-Agent with HTTP 403 / error code: 1010.
+            headers["User-Agent"] = "TraceTalk/1.0"
         if self.config.api_key_env:
             key = os.environ.get(self.config.api_key_env)
             if not key:
@@ -54,6 +80,50 @@ class ModelClient:
                 return json.load(r)
         except urllib.error.HTTPError as exc:
             # Do not persist arbitrary upstream errors that might echo secrets.
+            if urlparse(self.config.base_url).hostname == "api.groq.com":
+                try:
+                    detail = exc.read(8192).decode("utf-8", errors="replace")
+                except (OSError, AttributeError):
+                    detail = ""
+                if "error code: 1010" in detail:
+                    raise ModelError("Groq HTTP 403: 네트워크 경계에서 클라이언트가 차단되었습니다 (1010). "
+                                     "수정한 서버를 재시작하고 네트워크 설정을 확인하세요.") from exc
+                try:
+                    error = json.loads(detail).get("error") or {}
+                    if not isinstance(error, dict):
+                        error = {}
+                except (ValueError, AttributeError, TypeError):
+                    error = {}
+                secret = os.environ.get(self.config.api_key_env, "") if self.config.api_key_env else ""
+                code = safe_api_error(error.get("code"), secret)
+                kind = safe_api_error(error.get("type"), secret)
+                param = safe_api_error(error.get("param"), secret)
+                message = safe_api_error(error.get("message"), secret)
+                hints = {
+                    "model_permission_blocked_org": "조직의 모델 접근 권한에서 해당 모델을 허용하세요.",
+                    "model_permission_blocked_project": "프로젝트의 모델 접근 권한에서 해당 모델을 허용하세요.",
+                    "invalid_api_key": "GROQ_API_KEY 값과 키의 유효성을 확인하세요.",
+                }
+                if code in hints:
+                    message = hints[code]
+                labels = ", ".join(v for v in (code, kind, param) if v)
+                summary = message or "Groq 응답에 구조화된 오류 설명이 없습니다."
+                retry_after = None
+                if exc.code == 429:
+                    raw_delay = (exc.headers or {}).get("retry-after")
+                    if raw_delay is None:
+                        match = re.search(r"try again in\s+([0-9]+(?:\.[0-9]+)?)s\b", message, re.I)
+                        raw_delay = match.group(1) if match else None
+                    try:
+                        delay = float(raw_delay)
+                        if math.isfinite(delay) and delay >= 0:
+                            retry_after = delay
+                    except (TypeError, ValueError):
+                        pass
+                raise ModelHTTPError(f"Groq HTTP {exc.code}: {summary}" + (f" ({labels})" if labels else ""),
+                                     exc.code, code, kind, param, retry_after,
+                                     request_too_large=exc.code==429 and bool(re.search(
+                                         r'request too large|expected (?:output|input) tokens exceed',message,re.I))) from exc
             raise ModelError(f"모델 서버 HTTP {exc.code}: 엔드포인트·모델·지원 파라미터를 확인하세요.") from exc
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             raise ModelError(f"모델 서버 연결/응답 오류: {exc}") from exc
@@ -105,6 +175,8 @@ class ModelClient:
                     "name": "interpretation", "strict": True, "schema": schema}},
                 self.config.completion_parameter: max_tokens, "stream": False,
             }
+            if self.config.response_format == "json_object":
+                payload["response_format"] = {"type": "json_object"}
             if not self.config.omit_sampling:
                 payload.update(temperature=self.config.temperature, seed=seed)
             if self.config.api_key_env:

@@ -6,6 +6,8 @@ from tracetalk.model import ModelConfig
 
 # The 0.11 card, before the agents answered each other (0.12 turned both on): tests of the 0.9-0.11 behaviour pin it.
 V011 = {"debate": False, "mad_first": False}
+CONDITIONAL_CONFIG = {"decide": "roles", "mad_first": False, "unknown": "mad", "gate": "review",
+                      "parallel_items": 1, "items": 3, "slang_probe": True, "rewrite_policy": "contextual"}
 
 
 class FixtureClient:
@@ -42,7 +44,7 @@ class FixtureClient:
         props = schema["properties"]
         given = [u["id"] for u in payload.get("observed_usages", [])]
         checks = [{"id": i, "fits": "yes", "note": "테스트용 대입 결과"} for i in given[:4]]
-        material = payload.get("unverified_hypotheses") or {}
+        material = payload.get("unverified_hypotheses") or payload
         first = (material.get("db_candidates") or [{"id": "N"}])[0]["id"]
         if set(props) == {"situation", "meaning"}:  # 0.9 card: the reading with the word hidden
             data = {"situation": "테스트용 상황", "meaning": "테스트용 짐작"}
@@ -86,11 +88,28 @@ class FixtureClient:
                 data["supporting_usages"] = given[:2]
         elif set(props) == {"easy"}:  # v9.3 card: easy words rewritten for the decided meaning
             data = {"easy": "고친 쉬운 말"}
+        elif set(props)=={'speech'}:
+            data={'speech':'테스트용 짧은 말'}
+        elif set(props)=={'meaning_preserved','tone_preserved','unsupported_additions','problems'}:
+            data={'meaning_preserved':True,'tone_preserved':True,'unsupported_additions':[],'problems':[]}
+        elif 'paraphrases' in props:
+            sentence=payload['original_text'];paraphrases=[]
+            names=['하나','둘','셋','넷','다섯','여섯']
+            for n,unit in enumerate(material['meaning_units']):
+                hints=[r.get('trusted_easy_hint','') for r in unit['interpretations']]
+                easy=' '.join(hints) if all(hints) else '테스트풀이'+names[n%len(names)]
+                sentence=sentence.replace(unit['span'],easy)
+                paraphrases.append({'unit_id':unit['unit_id'],'text':easy})
+            data={'sentence':sentence,'paraphrases':paraphrases}
         elif "sentence" in props:  # v9 card: the comment in plain words
             sentence = payload["original_text"]
-            for item in material["items"]:
-                if item["status"] == "proposed":
-                    sentence = sentence.replace(item["expression"], item["easy"])
+            if 'meaning_units' in material:
+                for n,unit in enumerate(material['meaning_units']):
+                    sentence=sentence.replace(unit['span'],'테스트풀이'+['하나','둘','셋','넷'][n%4])
+            else:
+                for item in material["items"]:
+                    if item["status"] == "proposed":
+                        sentence = sentence.replace(item["expression"], item["easy"])
             data = {"sentence": sentence, **({"note": "테스트"} if "note" in props else {})}
         elif "usage_checks" in props:
             data = {"input_quotes":[quote], "decomposition":"테스트용 구성 분해", "meaning":"테스트용 용례 가설",
